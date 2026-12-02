@@ -3,7 +3,7 @@
  * Sirve para probar la app antes de conectar la planilla. Nada de esto llega a Google Sheets.
  */
 const Demo = (() => {
-  const KEY = 'osc_demo_db_v10';
+  const KEY = 'osc_demo_db_v11';
   const IMG = {};  // fotos de la demo: solo en memoria (no caben en el almacenamiento del navegador)
 
   function seed() {
@@ -54,7 +54,7 @@ const Demo = (() => {
         { folio: '101', fecha: mesAnt, clienteId: 'CLI-1', nOC: '4500000001', neto: 61100, iva: 11609, total: 72709, estadoPago: 'Pagada', ots: '3', fechaPago: hoy, refPago: 'Transferencia de ejemplo', notas: '', creada: mesAnt }
       ],
       clientes: [
-        { id: 'CLI-1', razonSocial: 'Universidad de Concepción', nombreCorto: 'UdeC', rut: '', giro: '', direccion: '', comuna: 'Concepción', contacto: '', correo: '', telefono: '', activo: true }
+        { id: 'CLI-1', razonSocial: 'Universidad de Concepción', nombreCorto: 'UdeC', rut: '81.494.400-K', giro: '', direccion: '', comuna: 'Concepción', contacto: '', correo: '', telefono: '', activo: true }
       ],
       solicitantes: [
         { id: 'SOL-1', clienteId: 'CLI-1', nombre: 'Jefa de ejemplo', cargo: 'Jefa de Administración', unidad: 'Administración', correo: '', telefono: '', activo: true },
@@ -190,7 +190,7 @@ const Demo = (() => {
       const otRows = ots.map(n => d.ots.find(o => String(o.nOT) === n));
       if (otRows.some(o => o.folioSII)) throw new Error('Alguna OT ya está facturada');
       const o = { nOC: String(r.nOC), fecha: r.fecha || hoy(), clienteId: otRows[0].clienteId, monto: num(r.total), notas: r.notas || '', neto: num(r.neto), iva: num(r.iva),
-        cots: r.cots.join(','), ots: ots.join(','), archivoUrl: '', archivoId: '', folio: '', creada: ahora() };
+        cots: r.cots.join(','), ots: ots.join(','), archivoUrl: '', archivoId: '', folio: '', creada: ahora(), items: r.items || '' };
       d.ordenesCompra.push(o);
       cots.forEach(c => { c.estado = 'Aprobada'; });
       otRows.forEach(x => { x.nOC = [...new Set(String(x.nOC || '').split(',').map(v => v.trim()).filter(Boolean).concat([o.nOC]))].join(', '); });

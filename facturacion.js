@@ -75,7 +75,15 @@ function enlazarBloqueOC(app, c) {
   app.querySelectorAll('[data-oc]').forEach(el => el.onclick = () => modalOC(el.dataset.oc));
 }
 
-function modalAsignarOC(cot) {
+// Lee el PDF de la OC y devuelve los datos (o null si no se pudo)
+async function leerPdfOC(file) {
+  toast('Leyendo la OC…');
+  try { const d = await OCPDF.leer(file); toast(d.nOC ? '✓ OC ' + d.nOC + ' leída' : 'Leí el PDF, pero faltan datos: complétalos', d.nOC ? 'ok' : 'err'); return d; }
+  catch (e) { toast(e.message, 'err', 6000); return null; }
+}
+const rutLimpio = r => String(r || '').toUpperCase().replace(/[^0-9K]/g, '');
+
+function modalAsignarOC(cot, pre = {}) {
   const clienteId = cot.clienteId || (S.ots.find(o => otsDeCot(cot).includes(Number(o.nOT))) || {}).clienteId;
   // Otras cotizaciones del mismo cliente que podrían ir en la misma OC
   const otras = gruposCot().map(g => g.ultima).filter(x => x.id !== cot.id && x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length
@@ -90,6 +98,9 @@ function modalAsignarOC(cot) {
   const m = abrirModal(`
     <h3>Asignar OC<button class="x" data-cerrar>✕</button></h3>
     <p class="hint" style="margin:0">${esc(etiquetaCot(cot))} · ${esc(nombreCliente(clienteId))}</p>
+    <label for="oc-doc">PDF de la OC <span class="hint">(se leen los datos solos; también puede ser una foto)</span></label>
+    <input id="oc-doc" type="file" accept="application/pdf,image/*">
+    <div id="oc-leida"></div>
     <div class="row">
       <div><label for="oc-n">N° de OC</label><input id="oc-n" inputmode="text" placeholder="Ej: 4500123456"></div>
       <div><label for="oc-f">Fecha OC</label><input id="oc-f" type="date" value="${hoyISO()}"></div>
@@ -99,8 +110,6 @@ function modalAsignarOC(cot) {
     <p class="hint" style="margin-top:12px">Montos tal como vienen en la OC:</p>
     ${camposMontos('oc', m0)}
     <div id="oc-cmp" class="hint" style="margin-top:8px"></div>
-    <label for="oc-doc">Documento de la OC (opcional, PDF o foto)</label>
-    <input id="oc-doc" type="file" accept="application/pdf,image/*">
     <label for="oc-notas">Notas</label><input id="oc-notas" placeholder="Opcional">
     <div class="btn-row"><button class="btn btn-primary" id="oc-ok">Guardar OC</button></div>`);
   const leer = enlazarMontos('oc', () => comparar());
@@ -116,7 +125,32 @@ function modalAsignarOC(cot) {
     ['neto', 'iva', 'total'].forEach(k => { $('#oc-' + k).value = s[k] ? Math.round(s[k]).toLocaleString('es-CL') : ''; });
     comparar();
   });
+  // Lectura del PDF: llena N°, fecha y montos, y guarda el detalle para la factura
+  let items = [], archivoElegido = pre.file || null;
+  const fmt = v => v ? Math.round(v).toLocaleString('es-CL') : '';
+  function aplicarLectura(d) {
+    if (!d) return;
+    if (d.nOC) $('#oc-n').value = d.nOC;
+    if (d.fecha) $('#oc-f').value = d.fecha;
+    if (d.total) { $('#oc-neto').value = fmt(d.neto); $('#oc-iva').value = fmt(d.iva); $('#oc-total').value = fmt(d.total); }
+    items = d.items || [];
+    const cli = clienteDe(clienteId), av = (d.avisos || []).slice();
+    if (d.rutEmisor && cli.rut && rutLimpio(d.rutEmisor) !== rutLimpio(cli.rut)) av.push(`La OC es de ${d.emisor || 'otro emisor'} (RUT ${d.rutEmisor}), no de ${nombreCliente(clienteId)} (RUT ${cli.rut}).`);
+    if (d.rutProveedor && S.config.EMPRESA_RUT && rutLimpio(d.rutProveedor) !== rutLimpio(S.config.EMPRESA_RUT)) av.push(`El RUT del proveedor en la OC (${d.rutProveedor}) no es el de la empresa (${S.config.EMPRESA_RUT}).`);
+    $('#oc-leida').innerHTML = `<div class="oc-leida">
+      <div class="sub-h" style="margin-top:0">Leído del PDF ${d.emisor ? '· ' + esc(d.emisor) : ''}</div>
+      ${items.map(x => `<div class="res-row"><span>${esc(x.descripcion)} <small>· ${dec(x.cantidad)} ${esc(x.unidad)} × ${clp(x.precio)}</small></span><span>${clp(x.valor)}</span></div>`).join('') || '<p class="hint">Sin ítems: el detalle de la factura usará el neto de la OC.</p>'}
+      ${d.lugar ? `<p class="hint" style="margin:4px 0 0">Entrega: ${esc(d.lugar)}</p>` : ''}
+      ${av.length ? `<div class="aj-alerta">${av.map(esc).join('<br>')}</div>` : ''}</div>`;
+    comparar();
+  }
+  $('#oc-doc').addEventListener('change', async e => {
+    const file = e.target.files[0]; archivoElegido = file || null; items = []; $('#oc-leida').innerHTML = '';
+    if (file && /pdf/i.test(file.type || file.name)) aplicarLectura(await leerPdfOC(file));
+  });
+  if (pre.file) { try { const dt = new DataTransfer(); dt.items.add(pre.file); $('#oc-doc').files = dt.files; } catch (e) { /* algunos navegadores no dejan */ } }
   comparar();
+  if (pre.datos) aplicarLectura(pre.datos);
   $('#oc-ok').onclick = async () => {
     const nOC = $('#oc-n').value.trim();
     if (!nOC) { toast('Escribe el N° de OC', 'err'); return; }
@@ -126,9 +160,10 @@ function modalAsignarOC(cot) {
     if (Math.abs(montos.total - c.total) > 1 && !confirm(`La OC es de ${clp(montos.total)} y la cotización de ${clp(c.total)}. ¿Guardar igual?`)) return;
     m.querySelectorAll('button').forEach(b => b.disabled = true);
     try {
-      const archivo = await leerArchivo($('#oc-doc').files[0]);
+      const archivo = await leerArchivo($('#oc-doc').files[0] || archivoElegido);
       toast('Guardando OC…');
-      const r = await api('saveOC', Object.assign({ nOC, fecha: $('#oc-f').value, notas: $('#oc-notas').value.trim(), cots: [...sel], archivo }, montos));
+      const r = await api('saveOC', Object.assign({ nOC, fecha: $('#oc-f').value, notas: $('#oc-notas').value.trim(), cots: [...sel], archivo,
+        items: items.length ? JSON.stringify(items.map(x => ({ n: x.n, codigo: x.codigo, descripcion: x.descripcion, cantidad: x.cantidad, unidad: x.unidad, precio: x.precio, valor: x.valor }))) : '' }, montos));
       S.ordenesCompra.push(r.item);
       const aprob = new Set(r.cots);
       S.cotizaciones = S.cotizaciones.map(x => aprob.has(x.id) ? Object.assign({}, x, { estado: 'Aprobada' }) : x);
@@ -143,6 +178,32 @@ function modalAsignarOC(cot) {
   };
 }
 
+// Facturación → "Cargar OC desde PDF": lee la OC, busca el cliente por RUT y la cotización que calza
+function cargarOCdesdePDF() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'application/pdf';
+  inp.onchange = async () => {
+    const file = inp.files[0]; if (!file) return;
+    const d = await leerPdfOC(file); if (!d) return;
+    if (d.nOC && S.ordenesCompra.some(o => String(o.nOC) === d.nOC)) { toast('La OC ' + d.nOC + ' ya está registrada', 'err'); return; }
+    const cli = S.clientes.find(c => d.rutEmisor && rutLimpio(c.rut) === rutLimpio(d.rutEmisor));
+    const cliDe = x => x.clienteId || (S.ots.find(o => otsDeCot(x).includes(Number(o.nOT))) || {}).clienteId;
+    const cands = gruposCot().map(g => g.ultima).filter(x => x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length && (!cli || cliDe(x) === cli.id))
+      .sort((a, b) => Math.abs(Calc.num(a.neto) - d.neto) - Math.abs(Calc.num(b.neto) - d.neto));
+    if (!cands.length) { toast(cli ? `No hay cotizaciones vigentes de ${cli.nombreCorto || cli.razonSocial} sin OC. Primero cotiza la OT.` : 'No hay cotizaciones vigentes sin OC. Primero cotiza la OT.', 'err', 7000); return; }
+    const exacta = cands.filter(x => Math.abs(Calc.num(x.neto) - d.neto) <= 1);
+    const m = abrirModal(`<h3>OC ${esc(d.nOC || '')}<button class="x" data-cerrar>✕</button></h3>
+      <p class="hint" style="margin:0">${esc(d.emisor || '')} · ${d.fecha ? fechaCorta(d.fecha) : ''} · neto ${clp(d.neto)}</p>
+      ${d.items.map(x => `<p style="margin:6px 0 0">${esc(x.descripcion)} <span class="hint">· ${clp(x.valor)}</span></p>`).join('')}
+      ${!cli && d.rutEmisor ? `<div class="aj-alerta">El RUT ${esc(d.rutEmisor)} no corresponde a ningún cliente: revisa Config → Clientes.</div>` : ''}
+      <div class="sub-h">¿A qué cotización corresponde?</div>
+      ${exacta.length ? '' : '<p class="hint">Ninguna cotización tiene exactamente ese neto: elige la que corresponda (la app te mostrará la diferencia).</p>'}
+      ${cands.map(x => `<div class="list-item" data-cand="${esc(x.id)}"><div class="li-body"><div class="li-tit">${esc(etiquetaCot(x))} ${Math.abs(Calc.num(x.neto) - d.neto) <= 1 ? '<span class="badge b-facturada">✓ calza</span>' : ''}</div>
+        <div class="li-sub">${esc(nombreCliente(cliDe(x)))} · neto ${clp(x.neto)} · ${otsDeCot(x).map(otNum).join(', ')}</div></div><span class="chev">›</span></div>`).join('')}`);
+    m.querySelectorAll('[data-cand]').forEach(el => el.onclick = () => { const c = S.cotizaciones.find(x => x.id === el.dataset.cand); cerrarModal(); modalAsignarOC(c, { datos: d, file }); });
+  };
+  inp.click();
+}
+
 function modalOC(nOC) {
   const o = S.ordenesCompra.find(x => String(x.nOC) === String(nOC)); if (!o) return;
   const cots = listaCSV(o.cots).map(id => S.cotizaciones.find(c => c.id === id)).filter(Boolean);
@@ -154,6 +215,7 @@ function modalOC(nOC) {
     <div class="res-row"><span>Neto</span><span>${clp(o.neto)}</span></div>
     <div class="res-row"><span>IVA</span><span>${clp(o.iva)}</span></div>
     <div class="res-row fuerte"><span>Total</span><span>${clp(o.monto)}</span></div>
+    ${itemsOC(o).length ? `<div class="sub-h">Detalle de la OC</div>${itemsOC(o).map(x => `<div class="res-row"><span>${esc(x.descripcion)} <small>· ${dec(x.cantidad)} ${esc(x.unidad)} × ${clp(x.precio)}</small></span><span>${clp(x.valor)}</span></div>`).join('')}` : ''}
     <p class="hint" style="margin-top:10px">Cotizaciones: ${cots.map(c => esc(etiquetaCot(c))).join(', ') || '—'}<br>
     OT: ${ots.map(x => otNum(x.nOT) + ' · ' + esc(x.titulo)).join('<br>') || '—'}</p>
     ${o.notas ? `<p class="hint">📝 ${esc(o.notas)}</p>` : ''}
@@ -196,8 +258,9 @@ function renderPorFacturar(body, ocs) {
   ocs = ocs.slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   const selOCs = ocs.filter(o => SEL_OC.has(String(o.nOC)));
   const tot = { neto: sumar(selOCs, 'neto'), iva: sumar(selOCs, 'iva'), total: sumar(selOCs, 'monto') };
-  body.innerHTML = ocs.length ? `
-    <p class="hint" style="margin:0 0 10px">Marca las OC que van en una misma factura (mismo cliente).</p>
+  const cargar = `<button class="btn btn-sec btn-full" id="pf-cargar" style="margin-bottom:12px">📄 Cargar OC desde PDF</button>`;
+  body.innerHTML = ocs.length ? `${cargar}
+    <p class="hint" style="margin:0 0 10px">Marca las OC que van en una misma factura (mismo cliente, hasta ${MAX_OC_FACTURA}).</p>
     ${ocs.map(o => {
       const sel = SEL_OC.has(String(o.nOC));
       const ots = listaCSV(o.ots).map(n => S.ots.find(x => String(x.nOT) === n)).filter(Boolean);
@@ -211,10 +274,11 @@ function renderPorFacturar(body, ocs) {
     <div style="height:96px"></div>
     <div class="sel-bar"><div class="inner" style="flex-wrap:wrap">
       <div class="hint" style="width:100%;margin:0 0 6px">${selOCs.length ? `${selOCs.length} OC · neto ${clp(tot.neto)} · IVA ${clp(tot.iva)} · <b>total ${clp(tot.total)}</b>` : 'Ninguna OC marcada'}</div>
-      <button class="btn btn-sec" id="pf-copiar" ${selOCs.length ? '' : 'disabled'}>📋 Copiar datos</button>
+      <button class="btn btn-sec" id="pf-sii" ${selOCs.length ? '' : 'disabled'}>🏛 Factura SII</button>
       <button class="btn btn-primary" id="pf-folio" ${selOCs.length ? '' : 'disabled'}>🧾 Registrar folio</button>
     </div></div>`
-    : `<div class="empty"><span class="big">🧾</span>No hay OC por facturar.<br>Las OC se asignan desde la cotización aprobada.</div>`;
+    : `${cargar}<div class="empty"><span class="big">🧾</span>No hay OC por facturar.<br>Carga el PDF de la OC aquí o asígnala desde la cotización.</div>`;
+  $('#pf-cargar').onclick = cargarOCdesdePDF;
   body.querySelectorAll('[data-oc-sel]').forEach(el => el.onclick = e => {
     if (e.target.closest('[data-ver-oc]')) return;
     const n = el.dataset.ocSel;
@@ -223,12 +287,13 @@ function renderPorFacturar(body, ocs) {
     else {
       const otro = selOCs.find(x => x.clienteId !== o.clienteId);
       if (otro) { toast('Solo OC del mismo cliente', 'err'); return; }
+      if (SEL_OC.size >= MAX_OC_FACTURA) { toast('Máximo ' + MAX_OC_FACTURA + ' OC por factura', 'err'); return; }
       SEL_OC.add(n);
     }
     renderPorFacturar(body, ocs);
   });
   body.querySelectorAll('[data-ver-oc]').forEach(b => b.onclick = e => { e.stopPropagation(); modalOC(b.dataset.verOc); });
-  const cp = $('#pf-copiar'); if (cp) cp.onclick = () => copiarDatosFactura(selOCs, tot);
+  const sii = $('#pf-sii'); if (sii) sii.onclick = () => modalFacturaSII(selOCs);
   const fo = $('#pf-folio'); if (fo) fo.onclick = () => modalRegistrarFolio(selOCs, tot);
 }
 
@@ -262,14 +327,15 @@ async function copiarDatosFactura(ocs, tot) {
     <textarea readonly style="min-height:240px;font-size:14px">${esc(txt)}</textarea>`);
 }
 
-function modalRegistrarFolio(ocs, tot) {
+function modalRegistrarFolio(ocs, tot, pre = {}) {
   const m = abrirModal(`
     <h3>Registrar factura<button class="x" data-cerrar>✕</button></h3>
     <p class="hint" style="margin:0">${esc(nombreCliente(ocs[0].clienteId))} · OC ${ocs.map(o => esc(o.nOC)).join(', ')}</p>
     <div class="row">
-      <div><label for="fa-folio">Folio SII</label><input id="fa-folio" inputmode="numeric" placeholder="Ej: 125"></div>
-      <div><label for="fa-fecha">Fecha factura</label><input id="fa-fecha" type="date" value="${hoyISO()}"></div>
+      <div><label for="fa-folio">Folio SII</label><input id="fa-folio" inputmode="numeric" placeholder="Ej: 125" value="${esc(pre.folio || '')}"></div>
+      <div><label for="fa-fecha">Fecha factura</label><input id="fa-fecha" type="date" value="${esc(pre.fecha || hoyISO())}"></div>
     </div>
+    ${pre.folio ? '<p class="hint" style="margin-top:8px">✓ Folio y fecha llegaron desde el SII: revisa y registra.</p>' : ''}
     <p class="hint" style="margin-top:12px">Montos de la factura emitida:</p>
     ${camposMontos('fa', tot)}
     <label for="fa-notas">Notas</label><input id="fa-notas" placeholder="Opcional">
