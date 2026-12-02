@@ -83,30 +83,42 @@ async function leerPdfOC(file) {
 }
 const rutLimpio = r => String(r || '').toUpperCase().replace(/[^0-9K]/g, '');
 
+// Cliente al que pertenece una cotización
+const cliDeCot = x => x.clienteId || (S.ots.find(o => otsDeCot(x).includes(Number(o.nOT))) || {}).clienteId;
+// Documentos de OC recién elegidos (para la vista previa sin volver a descargarlos)
+const ARCHIVOS_OC = new Map();
+
+/**
+ * Registrar una OC. Con cotización (cot) o sin ella (cot = null): en ese caso se elige el cliente
+ * y, si se quiere, alguna cotización vigente que la OC cubra.
+ * pre: { datos (leídos del PDF), file, clienteId, valores (para no perder lo escrito al cambiar de cliente) }
+ */
 function modalAsignarOC(cot, pre = {}) {
-  const clienteId = cot.clienteId || (S.ots.find(o => otsDeCot(cot).includes(Number(o.nOT))) || {}).clienteId;
-  // Otras cotizaciones del mismo cliente que podrían ir en la misma OC
-  const otras = gruposCot().map(g => g.ultima).filter(x => x.id !== cot.id && x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length
-    && (x.clienteId || (S.ots.find(o => otsDeCot(x).includes(Number(o.nOT))) || {}).clienteId) === clienteId);
-  const sel = new Set([cot.id]);
+  const clientes = S.clientes.filter(c => c.activo !== false);
+  const porRut = pre.datos && pre.datos.rutEmisor ? (S.clientes.find(c => rutLimpio(c.rut) === rutLimpio(pre.datos.rutEmisor)) || {}).id : '';
+  const clienteId = cot ? cliDeCot(cot) : (pre.clienteId || porRut || (clientes[0] || {}).id || '');
+  const otras = gruposCot().map(g => g.ultima).filter(x => (!cot || x.id !== cot.id) && x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length && cliDeCot(x) === clienteId);
+  const sel = new Set(cot ? [cot.id] : (pre.sel || []));
   const sumaCots = () => {
     const cs = S.cotizaciones.filter(x => sel.has(x.id));
     const neto = sumar(cs, 'neto'), total = sumar(cs, 'total');
     return { neto, total, iva: total - neto };
   };
-  const m0 = sumaCots();
+  const m0 = sel.size ? sumaCots() : { neto: 0, iva: 0, total: 0 };
   const m = abrirModal(`
-    <h3>Asignar OC<button class="x" data-cerrar>✕</button></h3>
-    <p class="hint" style="margin:0">${esc(etiquetaCot(cot))} · ${esc(nombreCliente(clienteId))}</p>
+    <h3>${cot ? 'Asignar OC' : 'Registrar OC'}<button class="x" data-cerrar>✕</button></h3>
+    ${cot ? `<p class="hint" style="margin:0">${esc(etiquetaCot(cot))} · ${esc(nombreCliente(clienteId))}</p>`
+      : `<label for="oc-cli">Cliente</label><select id="oc-cli">${clientes.map(c => `<option value="${esc(c.id)}" ${c.id === clienteId ? 'selected' : ''}>${esc(c.nombreCorto || c.razonSocial)}</option>`).join('')}</select>`}
     <label for="oc-doc">PDF de la OC <span class="hint">(se leen los datos solos; también puede ser una foto)</span></label>
-    <input id="oc-doc" type="file" accept="application/pdf,image/*">
+    <div class="soltar-oc" id="oc-soltar"><input id="oc-doc" type="file" accept="application/pdf,image/*"><span class="hint">o arrastra el archivo aquí</span></div>
     <div id="oc-leida"></div>
     <div class="row">
       <div><label for="oc-n">N° de OC</label><input id="oc-n" inputmode="text" placeholder="Ej: 4500123456"></div>
       <div><label for="oc-f">Fecha OC</label><input id="oc-f" type="date" value="${hoyISO()}"></div>
     </div>
-    ${otras.length ? `<label>¿Esta OC cubre otras cotizaciones?</label>
-      ${otras.map(x => `<label class="check" style="margin-top:6px"><input type="checkbox" data-otra="${esc(x.id)}"> ${esc(etiquetaCot(x))} · ${clp(x.total)}</label>`).join('')}` : ''}
+    ${otras.length ? `<label>${cot ? '¿Esta OC cubre otras cotizaciones?' : '¿Corresponde a alguna cotización? <span class="hint">(opcional)</span>'}</label>
+      ${otras.map(x => `<label class="check" style="margin-top:6px"><input type="checkbox" data-otra="${esc(x.id)}" ${sel.has(x.id) ? 'checked' : ''}> ${esc(etiquetaCot(x))} · ${clp(x.total)}</label>`).join('')}`
+      : (cot ? '' : '<p class="hint" style="margin-top:10px">Se registra sin cotización: no queda ligada a ninguna OT.</p>')}
     <p class="hint" style="margin-top:12px">Montos tal como vienen en la OC:</p>
     ${camposMontos('oc', m0)}
     <div id="oc-cmp" class="hint" style="margin-top:8px"></div>
@@ -114,15 +126,16 @@ function modalAsignarOC(cot, pre = {}) {
     <div class="btn-row"><button class="btn btn-primary" id="oc-ok">Guardar OC</button></div>`);
   const leer = enlazarMontos('oc', () => comparar());
   const comparar = () => {
+    if (!sel.size) { $('#oc-cmp').innerHTML = 'Sin cotización vinculada.'; return; }
     const c = sumaCots(), o = leer();
     const dif = o.total - c.total;
     $('#oc-cmp').innerHTML = `Cotización${sel.size > 1 ? 'es' : ''}: neto ${clp(c.neto)} · total ${clp(c.total)}` +
       (o.total && Math.abs(dif) > 1 ? `<br><b style="color:#B3261E">⚠ La OC ${dif > 0 ? 'supera' : 'es menor que'} la cotización por ${clp(Math.abs(dif))}</b>` : o.total ? '<br>✓ Cuadra con la cotización' : '');
   };
+  const montosLeidos = () => !!(pre.datos && pre.datos.total);
   m.querySelectorAll('[data-otra]').forEach(cb => cb.onchange = () => {
     if (cb.checked) sel.add(cb.dataset.otra); else sel.delete(cb.dataset.otra);
-    const s = sumaCots();
-    ['neto', 'iva', 'total'].forEach(k => { $('#oc-' + k).value = s[k] ? Math.round(s[k]).toLocaleString('es-CL') : ''; });
+    if (!montosLeidos() && sel.size) { const s = sumaCots(); ['neto', 'iva', 'total'].forEach(k => { $('#oc-' + k).value = s[k] ? Math.round(s[k]).toLocaleString('es-CL') : ''; }); }
     comparar();
   });
   // Lectura del PDF: llena N°, fecha y montos, y guarda el detalle para la factura
@@ -130,12 +143,14 @@ function modalAsignarOC(cot, pre = {}) {
   const fmt = v => v ? Math.round(v).toLocaleString('es-CL') : '';
   function aplicarLectura(d) {
     if (!d) return;
+    pre.datos = d;
     if (d.nOC) $('#oc-n').value = d.nOC;
     if (d.fecha) $('#oc-f').value = d.fecha;
     if (d.total) { $('#oc-neto').value = fmt(d.neto); $('#oc-iva').value = fmt(d.iva); $('#oc-total').value = fmt(d.total); }
     items = d.items || [];
-    const cli = clienteDe(clienteId), av = (d.avisos || []).slice();
-    if (d.rutEmisor && cli.rut && rutLimpio(d.rutEmisor) !== rutLimpio(cli.rut)) av.push(`La OC es de ${d.emisor || 'otro emisor'} (RUT ${d.rutEmisor}), no de ${nombreCliente(clienteId)} (RUT ${cli.rut}).`);
+    const cliId = cot ? clienteId : ($('#oc-cli') || {}).value;
+    const cli = clienteDe(cliId), av = (d.avisos || []).slice();
+    if (d.rutEmisor && cli.rut && rutLimpio(d.rutEmisor) !== rutLimpio(cli.rut)) av.push(`La OC es de ${d.emisor || 'otro emisor'} (RUT ${d.rutEmisor}), no de ${nombreCliente(cliId)} (RUT ${cli.rut}).`);
     if (d.rutProveedor && S.config.EMPRESA_RUT && rutLimpio(d.rutProveedor) !== rutLimpio(S.config.EMPRESA_RUT)) av.push(`El RUT del proveedor en la OC (${d.rutProveedor}) no es el de la empresa (${S.config.EMPRESA_RUT}).`);
     $('#oc-leida').innerHTML = `<div class="oc-leida">
       <div class="sub-h" style="margin-top:0">Leído del PDF ${d.emisor ? '· ' + esc(d.emisor) : ''}</div>
@@ -144,26 +159,36 @@ function modalAsignarOC(cot, pre = {}) {
       ${av.length ? `<div class="aj-alerta">${av.map(esc).join('<br>')}</div>` : ''}</div>`;
     comparar();
   }
-  $('#oc-doc').addEventListener('change', async e => {
-    const file = e.target.files[0]; archivoElegido = file || null; items = []; $('#oc-leida').innerHTML = '';
+  async function elegirArchivo(file) {
+    archivoElegido = file || null; items = []; pre.datos = null; $('#oc-leida').innerHTML = '';
     if (file && /pdf/i.test(file.type || file.name)) aplicarLectura(await leerPdfOC(file));
-  });
+  }
+  $('#oc-doc').addEventListener('change', e => elegirArchivo(e.target.files[0]));
+  activarSoltar($('#oc-soltar'), file => { try { const dt = new DataTransfer(); dt.items.add(file); $('#oc-doc').files = dt.files; } catch (e) { } elegirArchivo(file); });
   if (pre.file) { try { const dt = new DataTransfer(); dt.items.add(pre.file); $('#oc-doc').files = dt.files; } catch (e) { /* algunos navegadores no dejan */ } }
-  comparar();
+  const cs = $('#oc-cli');
+  if (cs) cs.onchange = () => {
+    const v = pre.valores = { n: $('#oc-n').value, f: $('#oc-f').value, notas: $('#oc-notas').value, neto: $('#oc-neto').value, iva: $('#oc-iva').value, total: $('#oc-total').value };
+    cerrarModal(); modalAsignarOC(null, Object.assign({}, pre, { clienteId: cs.value, file: archivoElegido, sel: [], valores: v }));
+  };
   if (pre.datos) aplicarLectura(pre.datos);
+  if (pre.valores) { const v = pre.valores; $('#oc-n').value = v.n; $('#oc-f').value = v.f; $('#oc-notas').value = v.notas; $('#oc-neto').value = v.neto; $('#oc-iva').value = v.iva; $('#oc-total').value = v.total; }
+  comparar();
   $('#oc-ok').onclick = async () => {
     const nOC = $('#oc-n').value.trim();
     if (!nOC) { toast('Escribe el N° de OC', 'err'); return; }
     const montos = leer();
     if (!(montos.total > 0)) { toast('Falta el total de la OC', 'err'); return; }
     const c = sumaCots();
-    if (Math.abs(montos.total - c.total) > 1 && !confirm(`La OC es de ${clp(montos.total)} y la cotización de ${clp(c.total)}. ¿Guardar igual?`)) return;
+    if (sel.size && Math.abs(montos.total - c.total) > 1 && !confirm(`La OC es de ${clp(montos.total)} y la cotización de ${clp(c.total)}. ¿Guardar igual?`)) return;
     m.querySelectorAll('button').forEach(b => b.disabled = true);
     try {
-      const archivo = await leerArchivo($('#oc-doc').files[0] || archivoElegido);
+      const fileDoc = $('#oc-doc').files[0] || archivoElegido;
+      const archivo = await leerArchivo(fileDoc);
       toast('Guardando OC…');
-      const r = await api('saveOC', Object.assign({ nOC, fecha: $('#oc-f').value, notas: $('#oc-notas').value.trim(), cots: [...sel], archivo,
+      const r = await api('saveOC', Object.assign({ nOC, fecha: $('#oc-f').value, notas: $('#oc-notas').value.trim(), cots: [...sel], clienteId: cot ? clienteId : $('#oc-cli').value, archivo,
         items: items.length ? JSON.stringify(items.map(x => ({ n: x.n, codigo: x.codigo, descripcion: x.descripcion, cantidad: x.cantidad, unidad: x.unidad, precio: x.precio, valor: x.valor }))) : '' }, montos));
+      if (fileDoc) ARCHIVOS_OC.set(String(nOC), fileDoc);
       S.ordenesCompra.push(r.item);
       const aprob = new Set(r.cots);
       S.cotizaciones = S.cotizaciones.map(x => aprob.has(x.id) ? Object.assign({}, x, { estado: 'Aprobada' }) : x);
@@ -178,30 +203,87 @@ function modalAsignarOC(cot, pre = {}) {
   };
 }
 
-// Facturación → "Cargar OC desde PDF": lee la OC, busca el cliente por RUT y la cotización que calza
+// Zona donde se puede arrastrar un PDF o foto (computador)
+function activarSoltar(el, alSoltar) {
+  if (!el) return;
+  let n = 0;
+  el.addEventListener('dragenter', e => { if (![...(e.dataTransfer.types || [])].includes('Files')) return; e.preventDefault(); n++; el.classList.add('soltando'); });
+  el.addEventListener('dragover', e => { if ([...(e.dataTransfer.types || [])].includes('Files')) e.preventDefault(); });
+  el.addEventListener('dragleave', () => { if (--n <= 0) { n = 0; el.classList.remove('soltando'); } });
+  el.addEventListener('drop', e => {
+    e.preventDefault(); e.stopPropagation(); n = 0; el.classList.remove('soltando');
+    const f = [...(e.dataTransfer.files || [])][0];
+    if (!f) return;
+    if (!/pdf|image\//i.test(f.type || f.name)) { toast('Arrastra un PDF o una foto de la OC', 'err'); return; }
+    alSoltar(f);
+  });
+}
+
+// Facturación → "Cargar OC": lee la OC, busca el cliente por RUT y la cotización que calza
 function cargarOCdesdePDF() {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'application/pdf';
-  inp.onchange = async () => {
-    const file = inp.files[0]; if (!file) return;
-    const d = await leerPdfOC(file); if (!d) return;
-    if (d.nOC && S.ordenesCompra.some(o => String(o.nOC) === d.nOC)) { toast('La OC ' + d.nOC + ' ya está registrada', 'err'); return; }
-    const cli = S.clientes.find(c => d.rutEmisor && rutLimpio(c.rut) === rutLimpio(d.rutEmisor));
-    const cliDe = x => x.clienteId || (S.ots.find(o => otsDeCot(x).includes(Number(o.nOT))) || {}).clienteId;
-    const cands = gruposCot().map(g => g.ultima).filter(x => x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length && (!cli || cliDe(x) === cli.id))
-      .sort((a, b) => Math.abs(Calc.num(a.neto) - d.neto) - Math.abs(Calc.num(b.neto) - d.neto));
-    if (!cands.length) { toast(cli ? `No hay cotizaciones vigentes de ${cli.nombreCorto || cli.razonSocial} sin OC. Primero cotiza la OT.` : 'No hay cotizaciones vigentes sin OC. Primero cotiza la OT.', 'err', 7000); return; }
-    const exacta = cands.filter(x => Math.abs(Calc.num(x.neto) - d.neto) <= 1);
-    const m = abrirModal(`<h3>OC ${esc(d.nOC || '')}<button class="x" data-cerrar>✕</button></h3>
-      <p class="hint" style="margin:0">${esc(d.emisor || '')} · ${d.fecha ? fechaCorta(d.fecha) : ''} · neto ${clp(d.neto)}</p>
-      ${d.items.map(x => `<p style="margin:6px 0 0">${esc(x.descripcion)} <span class="hint">· ${clp(x.valor)}</span></p>`).join('')}
-      ${!cli && d.rutEmisor ? `<div class="aj-alerta">El RUT ${esc(d.rutEmisor)} no corresponde a ningún cliente: revisa Config → Clientes.</div>` : ''}
-      <div class="sub-h">¿A qué cotización corresponde?</div>
-      ${exacta.length ? '' : '<p class="hint">Ninguna cotización tiene exactamente ese neto: elige la que corresponda (la app te mostrará la diferencia).</p>'}
-      ${cands.map(x => `<div class="list-item" data-cand="${esc(x.id)}"><div class="li-body"><div class="li-tit">${esc(etiquetaCot(x))} ${Math.abs(Calc.num(x.neto) - d.neto) <= 1 ? '<span class="badge b-facturada">✓ calza</span>' : ''}</div>
-        <div class="li-sub">${esc(nombreCliente(cliDe(x)))} · neto ${clp(x.neto)} · ${otsDeCot(x).map(otNum).join(', ')}</div></div><span class="chev">›</span></div>`).join('')}`);
-    m.querySelectorAll('[data-cand]').forEach(el => el.onclick = () => { const c = S.cotizaciones.find(x => x.id === el.dataset.cand); cerrarModal(); modalAsignarOC(c, { datos: d, file }); });
-  };
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'application/pdf,image/*';
+  inp.onchange = () => { if (inp.files[0]) procesarArchivoOC(inp.files[0]); };
   inp.click();
+}
+async function procesarArchivoOC(file) {
+  if (!/pdf/i.test(file.type || file.name)) { modalAsignarOC(null, { file }); return; }   // foto: datos a mano
+  const d = await leerPdfOC(file);
+  if (!d) { modalAsignarOC(null, { file }); return; }
+  if (d.nOC && S.ordenesCompra.some(o => String(o.nOC) === d.nOC)) { toast('La OC ' + d.nOC + ' ya está registrada', 'err'); return; }
+  const cli = S.clientes.find(c => d.rutEmisor && rutLimpio(c.rut) === rutLimpio(d.rutEmisor));
+  const cands = gruposCot().map(g => g.ultima).filter(x => x.numero && ['Vigente', 'Aprobada'].includes(estadoCot(x)) && !ocsDeCot(x).length && (!cli || cliDeCot(x) === cli.id))
+    .sort((a, b) => Math.abs(Calc.num(a.neto) - d.neto) - Math.abs(Calc.num(b.neto) - d.neto));
+  const exacta = cands.filter(x => Math.abs(Calc.num(x.neto) - d.neto) <= 1);
+  const m = abrirModal(`<h3>OC ${esc(d.nOC || '')}<button class="x" data-cerrar>✕</button></h3>
+    <p class="hint" style="margin:0">${esc(d.emisor || '')} · ${d.fecha ? fechaCorta(d.fecha) : ''} · neto ${clp(d.neto)}</p>
+    ${d.items.map(x => `<p style="margin:6px 0 0">${esc(x.descripcion)} <span class="hint">· ${clp(x.valor)}</span></p>`).join('')}
+    ${!cli && d.rutEmisor ? `<div class="aj-alerta">El RUT ${esc(d.rutEmisor)} no corresponde a ningún cliente: revisa Config → Clientes.</div>` : ''}
+    <div class="sub-h">¿A qué cotización corresponde?</div>
+    ${cands.length && !exacta.length ? '<p class="hint">Ninguna cotización tiene exactamente ese neto: elige la que corresponda (la app te mostrará la diferencia).</p>' : ''}
+    ${cands.length ? '' : '<p class="hint">No hay cotizaciones vigentes sin OC para este cliente.</p>'}
+    ${cands.map(x => `<div class="list-item" data-cand="${esc(x.id)}"><div class="li-body"><div class="li-tit">${esc(etiquetaCot(x))} ${Math.abs(Calc.num(x.neto) - d.neto) <= 1 ? '<span class="badge b-facturada">✓ calza</span>' : ''}</div>
+      <div class="li-sub">${esc(nombreCliente(cliDeCot(x)))} · neto ${clp(x.neto)} · ${otsDeCot(x).map(otNum).join(', ')}</div></div><span class="chev">›</span></div>`).join('')}
+    <div class="list-item" id="sin-cot"><div class="li-body"><div class="li-tit">Registrar sin cotización</div><div class="li-sub">La OC queda por facturar, sin ligarse a ninguna OT</div></div><span class="chev">›</span></div>`);
+  m.querySelectorAll('[data-cand]').forEach(el => el.onclick = () => { const c = S.cotizaciones.find(x => x.id === el.dataset.cand); cerrarModal(); modalAsignarOC(c, { datos: d, file }); });
+  $('#sin-cot').onclick = () => { cerrarModal(); modalAsignarOC(null, { datos: d, file, clienteId: cli ? cli.id : '' }); };
+}
+
+// Vista previa del documento de la OC dentro de "Ver OC"
+async function previsualizarOC(o, box) {
+  if (!box) return;
+  let blob = ARCHIVOS_OC.get(String(o.nOC));
+  if (!blob && !o.archivoId) { box.remove(); return; }
+  box.innerHTML = '<p class="hint" style="margin:0">Cargando el documento…</p>';
+  try {
+    if (!blob) {
+      const r = await api('getArchivoOC', { nOC: o.nOC });
+      if (r.sinArchivo) { box.remove(); return; }
+      const bin = atob(r.data), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      blob = new Blob([u8], { type: r.mime || 'application/pdf' });
+      ARCHIVOS_OC.set(String(o.nOC), blob);
+    }
+    if (!box.isConnected) return;
+    box.innerHTML = '';
+    if (/^image\//.test(blob.type)) {
+      const img = document.createElement('img'); img.src = URL.createObjectURL(blob); img.alt = 'OC ' + o.nOC; box.appendChild(img); return;
+    }
+    const pdfjsLib = await OCPDF.cargarPdfJs();
+    const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+    const ancho = Math.max(280, box.clientWidth || 320);
+    for (let p = 1; p <= Math.min(doc.numPages, 4); p++) {
+      const page = await doc.getPage(p);
+      const v1 = page.getViewport({ scale: 1 });
+      const esc2 = ancho / v1.width, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vp = page.getViewport({ scale: esc2 * dpr });
+      const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.style.width = '100%';
+      box.appendChild(cv);
+      await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    }
+    if (doc.numPages > 4) box.insertAdjacentHTML('beforeend', `<p class="hint">… ${doc.numPages - 4} página(s) más: ábrelo completo.</p>`);
+  } catch (e) {
+    if (box.isConnected) box.innerHTML = `<p class="hint" style="margin:0">No se pudo mostrar la vista previa (${esc(e.message)}). Usa "Ver documento".</p>`;
+  }
 }
 
 function modalOC(nOC) {
@@ -216,13 +298,15 @@ function modalOC(nOC) {
     <div class="res-row"><span>IVA</span><span>${clp(o.iva)}</span></div>
     <div class="res-row fuerte"><span>Total</span><span>${clp(o.monto)}</span></div>
     ${itemsOC(o).length ? `<div class="sub-h">Detalle de la OC</div>${itemsOC(o).map(x => `<div class="res-row"><span>${esc(x.descripcion)} <small>· ${dec(x.cantidad)} ${esc(x.unidad)} × ${clp(x.precio)}</small></span><span>${clp(x.valor)}</span></div>`).join('')}` : ''}
-    <p class="hint" style="margin-top:10px">Cotizaciones: ${cots.map(c => esc(etiquetaCot(c))).join(', ') || '—'}<br>
+    ${o.archivoId || ARCHIVOS_OC.has(String(o.nOC)) ? '<div class="sub-h">Documento</div><div class="oc-prev" id="oc-prev"></div>' : ''}
+    <p class="hint" style="margin-top:10px">Cotizaciones: ${cots.map(c => esc(etiquetaCot(c))).join(', ') || 'sin cotización'}<br>
     OT: ${ots.map(x => otNum(x.nOT) + ' · ' + esc(x.titulo)).join('<br>') || '—'}</p>
     ${o.notas ? `<p class="hint">📝 ${esc(o.notas)}</p>` : ''}
     <div class="btn-row" style="flex-direction:column">
       ${o.archivoUrl ? `<a class="btn btn-sec" href="${esc(o.archivoUrl)}" target="_blank" rel="noopener">📎 Ver documento de la OC</a>` : ''}
       ${o.folio ? `<p class="hint" style="margin:0">Para quitar esta OC, primero quita la factura ${folioTxt(o.folio)} (Facturación → Facturas). Si está pagada, márcala antes como pendiente.</p>` : '<button class="btn btn-danger" id="moc-del">Quitar OC</button>'}
     </div>`);
+  previsualizarOC(o, m.querySelector('#oc-prev'));
   const del = m.querySelector('#moc-del');
   if (del) del.onclick = async () => {
     if (!confirm(`¿Quitar la OC ${o.nOC}? Las OT quedan sin OC y la cotización vuelve a Vigente.`)) return;
@@ -258,7 +342,9 @@ function renderPorFacturar(body, ocs) {
   ocs = ocs.slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   const selOCs = ocs.filter(o => SEL_OC.has(String(o.nOC)));
   const tot = { neto: sumar(selOCs, 'neto'), iva: sumar(selOCs, 'iva'), total: sumar(selOCs, 'monto') };
-  const cargar = `<button class="btn btn-sec btn-full" id="pf-cargar" style="margin-bottom:12px">📄 Cargar OC desde PDF</button>`;
+  const cargar = `<div class="soltar-oc soltar-grande" id="pf-soltar">
+      <button class="btn btn-sec" id="pf-cargar">📄 Cargar OC</button>
+      <span class="hint">Elige o <b>arrastra aquí</b> el PDF de la OC · <a href="javascript:void 0" id="pf-mano">ingresar a mano</a></span></div>`;
   body.innerHTML = ocs.length ? `${cargar}
     <p class="hint" style="margin:0 0 10px">Marca las OC que van en una misma factura (mismo cliente, hasta ${MAX_OC_FACTURA}).</p>
     ${ocs.map(o => {
@@ -267,7 +353,7 @@ function renderPorFacturar(body, ocs) {
       const cots = listaCSV(o.cots).map(id => S.cotizaciones.find(c => c.id === id)).filter(Boolean);
       return `<div class="ot-item ${sel ? 'sel' : ''}" data-oc-sel="${esc(o.nOC)}" style="cursor:pointer">
         <div class="ot-top"><span class="ot-num"><span class="selbox">${sel ? '☑' : '☐'}</span> OC ${esc(o.nOC)}</span><span>${fechaCorta(o.fecha)}</span></div>
-        <div class="ot-meta" style="margin-top:4px">${esc(nombreCliente(o.clienteId))} · ${cots.map(c => esc(etiquetaCot(c))).join(', ')}<br>${ots.map(x => otNum(x.nOT) + ' · ' + esc(x.titulo)).join('<br>')}</div>
+        <div class="ot-meta" style="margin-top:4px">${esc(nombreCliente(o.clienteId))} · ${cots.map(c => esc(etiquetaCot(c))).join(', ') || 'sin cotización'}<br>${ots.map(x => otNum(x.nOT) + ' · ' + esc(x.titulo)).join('<br>')}</div>
         <div class="ot-bottom"><button class="btn btn-sec btn-sm" data-ver-oc="${esc(o.nOC)}">Ver OC</button><div class="ot-total">${clp(o.monto)}<div class="hint" style="text-align:right;margin:0">neto ${clp(o.neto)}</div></div></div>
       </div>`;
     }).join('')}
@@ -279,6 +365,8 @@ function renderPorFacturar(body, ocs) {
     </div></div>`
     : `${cargar}<div class="empty"><span class="big">🧾</span>No hay OC por facturar.<br>Carga el PDF de la OC aquí o asígnala desde la cotización.</div>`;
   $('#pf-cargar').onclick = cargarOCdesdePDF;
+  $('#pf-mano').onclick = () => modalAsignarOC(null, {});
+  activarSoltar($('#pf-soltar'), procesarArchivoOC);
   body.querySelectorAll('[data-oc-sel]').forEach(el => el.onclick = e => {
     if (e.target.closest('[data-ver-oc]')) return;
     const n = el.dataset.ocSel;

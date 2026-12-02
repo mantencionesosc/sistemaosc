@@ -3,7 +3,7 @@
 App web para registrar las **órdenes de trabajo (OT)** de Mantenciones OSC desde el celular.
 La fuente de verdad es una **planilla de Google Sheets** y el backend es **Apps Script**.
 
-**Versión 3.6 (esta versión):** OT con bitácora de gestión de compras (ítems + tiempo) y mano de obra, fotos (antes / durante / después) y cotización en PDF, clientes con solicitantes y ubicaciones, y configuración de valor hora por categoría, recargo general, IVA y datos de la empresa.
+**Versión 3.7 (esta versión):** OT con bitácora de gestión de compras (ítems + tiempo) y mano de obra, fotos (antes / durante / después) y cotización en PDF, clientes con solicitantes y ubicaciones, y configuración de valor hora por categoría, recargo general, IVA y datos de la empresa.
 
 **Incluye también (v3.0):** órdenes de compra, facturación con folio SII, registro de pagos y panel de ventas.
 
@@ -88,6 +88,9 @@ Cada línea guarda el valor hora vigente cuando se creó y cada OT guarda el % d
 ## 📄 OC desde PDF y factura en el SII (v3.6)
 - **Cargar OC:** Facturación → Por facturar → *📄 Cargar OC desde PDF* (o, en *Asignar OC*, el campo *PDF de la OC*). La app lee el N° de OC, la fecha, el emisor y su RUT, el lugar de entrega, los ítems (descripción, cantidad, unidad, precio, valor) y el neto, IVA y total. Busca el cliente por RUT y la cotización con el mismo neto. Avisa si algo no cuadra. El PDF queda guardado en Drive y el detalle en la hoja `OrdenesCompra` (columna *Ítems*).
   - Probado con el formato de OC de la Universidad de Concepción. Si un PDF es una foto escaneada o de otro formato, lo que no se reconoce queda para completar a mano.
+- **OC sin cotización (v3.7):** al cargar la OC, elige *Registrar sin cotización* (o *ingresar a mano*). Se indica el cliente; la OC queda por facturar sin ligarse a ninguna OT. Si se quiere, se pueden marcar cotizaciones vigentes del cliente.
+- **Arrastrar (v3.7):** en el computador, el PDF o la foto de la OC se puede arrastrar a la zona punteada de Por facturar o al campo *PDF de la OC*.
+- **Ver OC (v3.7):** muestra una vista previa del documento (hasta 4 páginas), además del botón para abrirlo completo.
 - **Factura SII:** en Por facturar marca hasta **3 OC** del mismo cliente → *🏛 Factura SII*. Muestra el receptor, el detalle tal cual las OC y una referencia **801 (Orden de compra)** por OC, cada dato con su botón de copiar, y copia todo para el botón de favoritos.
 - **Botón *Llenar factura OSC* (favoritos, en el computador):** se instala una vez arrastrándolo desde la ventana *Factura SII* a la barra de favoritos. En el formulario de Factura electrónica del SII: 1er toque pone el RUT; 2º toque pone el detalle (con unidad), las referencias 801 con N° y fecha, y forma de pago Contado; se revisa y se emite como siempre; 3er toque, en la página del folio, descarga el PDF y lleva el folio a la app para registrarlo.
   - El formulario del SII no se puede abrir directo desde la app (Error 501): se usa *Abrir el SII* y se entra por el menú.

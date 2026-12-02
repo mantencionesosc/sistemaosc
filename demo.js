@@ -185,17 +185,26 @@ const Demo = (() => {
     saveOC: r => {
       const d = load();
       if (d.ordenesCompra.some(o => String(o.nOC) === String(r.nOC))) throw new Error('La OC ' + r.nOC + ' ya está registrada');
+      if (!(r.cots || []).length) {
+        if (!d.clientes.some(c => c.id === r.clienteId)) throw new Error('Elige el cliente de la OC');
+        const o = { nOC: String(r.nOC), fecha: r.fecha || hoy(), clienteId: r.clienteId, monto: num(r.total), notas: r.notas || '', neto: num(r.neto), iva: num(r.iva),
+          cots: '', ots: '', archivoUrl: '', archivoId: r.archivo ? 'demo' : '', folio: '', creada: ahora(), items: r.items || '' };
+        d.ordenesCompra.push(o); if (r.archivo) d.archivos = Object.assign(d.archivos || {}, { [o.nOC]: r.archivo });
+        return { item: clone(o), cots: [], ots: [] };
+      }
       const cots = r.cots.map(id => d.cotizaciones.find(c => c.id === id));
       const ots = [...new Set(cots.flatMap(c => String(c.ots || c.nOT).split(',').filter(Boolean)))];
       const otRows = ots.map(n => d.ots.find(o => String(o.nOT) === n));
       if (otRows.some(o => o.folioSII)) throw new Error('Alguna OT ya está facturada');
       const o = { nOC: String(r.nOC), fecha: r.fecha || hoy(), clienteId: otRows[0].clienteId, monto: num(r.total), notas: r.notas || '', neto: num(r.neto), iva: num(r.iva),
-        cots: r.cots.join(','), ots: ots.join(','), archivoUrl: '', archivoId: '', folio: '', creada: ahora(), items: r.items || '' };
+        cots: r.cots.join(','), ots: ots.join(','), archivoUrl: '', archivoId: r.archivo ? 'demo' : '', folio: '', creada: ahora(), items: r.items || '' };
+      if (r.archivo) d.archivos = Object.assign(d.archivos || {}, { [o.nOC]: r.archivo });
       d.ordenesCompra.push(o);
       cots.forEach(c => { c.estado = 'Aprobada'; });
       otRows.forEach(x => { x.nOC = [...new Set(String(x.nOC || '').split(',').map(v => v.trim()).filter(Boolean).concat([o.nOC]))].join(', '); });
       return { item: clone(o), cots: r.cots, ots: clone(otRows) };
     },
+    getArchivoOC: ({ nOC }) => { const a = (load().archivos || {})[nOC]; return a ? { mime: a.mime, nombre: a.name || 'OC', data: a.data } : { sinArchivo: true }; },
     deleteOC: ({ nOC }) => {
       const d = load(); const o = d.ordenesCompra.find(x => String(x.nOC) === String(nOC));
       if (!o) throw new Error('OC no encontrada'); if (o.folio) throw new Error('La OC ya está facturada');

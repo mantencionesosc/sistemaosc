@@ -106,6 +106,6 @@ const OCPDF = (() => {
     if (!lineas.length) throw new Error('El PDF no tiene texto (puede ser una foto escaneada): ingresa los datos a mano');
     return parsear(lineas);
   }
-  return { leer, parsear, agruparLineas, limpiarRut };
+  return { leer, parsear, agruparLineas, limpiarRut, cargarPdfJs };
 })();
 if (typeof module !== 'undefined') module.exports = OCPDF;
