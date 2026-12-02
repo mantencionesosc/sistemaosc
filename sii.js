@@ -121,13 +121,24 @@ async function llenarFacturaOSC(APP) {
   }
   for (let n = 0; n < 60 && campo('AGREGA_DETALLE') && L.length && !campo('EFXP_NMB_' + k2(L.length - 1)); n++) campo('AGREGA_DETALLE').click();
   if (d.ciudad && campo('EFXP_CIUDAD_RECEP') && !String(campo('EFXP_CIUDAD_RECEP').value).trim()) { const c = campo('EFXP_CIUDAD_RECEP'); poner('EFXP_CIUDAD_RECEP', c.maxLength > 0 ? d.ciudad.slice(0, c.maxLength) : d.ciudad); }
-  const cortados = [], faltan = [];
+  const largos = [], sinDesc = [], faltan = [];
   L.forEach((x, i) => {
     const k = k2(i), nm = campo('EFXP_NMB_' + k);
     if (!nm) { faltan.push(x.n); return; }
     let nombre = x.n;
     const max = nm.maxLength > 0 ? nm.maxLength : 80;
-    if (nombre.length > max) { cortados.push(nombre); nombre = nombre.slice(0, max); }
+    // Glosa larga: el nombre lleva lo que cabe y la glosa completa va en "Descripción" (casilla DESCRIP_nn)
+    const dsc = () => campo('EFXP_DSC_ITEM_' + k);
+    const chk = campo('DESCRIP_' + k);
+    if (nombre.length > max) {
+      const corte = nombre.slice(0, max), esp = corte.lastIndexOf(' ');
+      nombre = (esp > max * 0.6 ? corte.slice(0, esp) : corte).trim();
+      if (chk && chk.type === 'checkbox' && !chk.checked) chk.click();
+      if (dsc()) { poner('EFXP_DSC_ITEM_' + k, x.n); largos.push(x.n); } else sinDesc.push(x.n);
+    } else {
+      if (dsc() && String(dsc().value).trim()) poner('EFXP_DSC_ITEM_' + k, '');
+      if (chk && chk.type === 'checkbox' && chk.checked) chk.click();
+    }
     poner('EFXP_NMB_' + k, nombre); poner('EFXP_QTY_' + k, String(x.q)); poner('EFXP_PRC_' + k, String(x.p));
     const um = campo('EFXP_UNMD_' + k); if (um && x.u) poner('EFXP_UNMD_' + k, um.maxLength > 0 ? x.u.slice(0, um.maxLength) : x.u);
   });
@@ -154,7 +165,8 @@ async function llenarFacturaOSC(APP) {
     let m = 'Paso 2 de 2 listo: ' + (L.length - faltan.length) + ' de ' + L.length + ' líneas de detalle.\nNeto según las OC: $' + neto.toLocaleString('es-CL') + (enSii ? '\nNeto que calcula el SII: $' + enSii.toLocaleString('es-CL') + (enSii === neto ? ' ✓' : ' ← revisa, no calza') : '');
     if (puestas.length) m += '\nReferencias 801 (Orden de compra): ' + puestas.join(', ') + '.';
     if (faltan.length) m += '\n\nNo cupieron en el formulario: ' + faltan.join(', ') + '. Agrégalas a mano.';
-    if (cortados.length) m += '\n\nDescripciones cortadas (el SII acepta pocas letras): ' + cortados.join(', ') + '.';
+    if (largos.length) m += '\n\nGlosas largas: el nombre lleva lo que cabe y la glosa completa quedó en "Descripción" (casilla marcada): ' + largos.join(' | ') + '.';
+    if (sinDesc.length) m += '\n\nNo pude abrir "Descripción" en: ' + sinDesc.join(' | ') + '. Marca la casilla Descripción de esa línea y escribe la glosa completa.';
     m += '\nForma de pago: Contado.';
     if (avisos.length) m += '\n\n' + avisos.join('\n');
     alert(m + '\n\nRevisa y usa "Validar y visualizar" como siempre. Después de emitir, en la página del folio, toca el botón otra vez para llevar el folio a Mantenciones OSC.');
